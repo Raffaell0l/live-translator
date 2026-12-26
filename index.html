@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<title>Live Translator EN ↔ IT</title>
+<style>
+:root{color-scheme:dark;--bg:#101827;--panel:#1b2638;--muted:#a8b4c7;--line:#344258;--green:#4ade80}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(160deg,#101827,#17253a);color:#f7f9fc;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;min-height:100vh}
+main{max-width:620px;margin:auto;padding:calc(22px + env(safe-area-inset-top)) 18px calc(28px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:22px}
+h1{font-size:25px;margin:0;letter-spacing:-.5px}.tag{font-size:11px;color:var(--green);border:1px solid #287447;border-radius:20px;padding:6px 10px}
+.sub{color:var(--muted);font-size:13px;margin:7px 0 20px}
+.panel{background:rgba(27,38,56,.94);border:1px solid var(--line);border-radius:18px;padding:17px;margin:13px 0}
+label{display:block;color:var(--muted);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;margin-bottom:10px}
+select,button{font:inherit;border-radius:12px;border:1px solid var(--line);padding:13px;background:#111c2d;color:#fff}
+select{width:100%}.controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+button{cursor:pointer;font-weight:650}.primary{background:#16834b;border-color:#16834b}.stop{background:#7f2934;border-color:#7f2934}
+button:disabled{opacity:.45;cursor:not-allowed}
+.status{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:13px;margin:16px 2px}
+.dot{width:9px;height:9px;border-radius:50%;background:#8492a6}.dot.live{background:var(--green);box-shadow:0 0 12px #4ade8070}
+.phrase{font-size:19px;line-height:1.45;min-height:54px;white-space:pre-wrap;overflow-wrap:anywhere}
+.translation{font-size:23px;line-height:1.4;min-height:62px;white-space:pre-wrap;overflow-wrap:anywhere}
+.actions{display:flex;gap:9px;margin-top:12px}.actions button{flex:1;font-size:13px;padding:10px}
+.note{font-size:12px;line-height:1.5;color:var(--muted)}
+.error{color:#ff9eaa;font-size:13px;line-height:1.45}
+footer{text-align:center;color:#7f8da2;font-size:11px;margin-top:22px}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Live Translator</h1><span class="tag">ENGLISH ↔ ITALIAN</span></header>
+<p class="sub">Speak naturally. Your translation is read aloud through your iPhone's current audio output.</p>
+
+<section class="panel">
+<label for="source">Spoken language</label>
+<select id="source">
+  <option value="en-US">English → Italian</option>
+  <option value="it-IT">Italian → English</option>
+</select>
+<div class="controls">
+  <button id="start" class="primary">🎙 Start listening</button>
+  <button id="stop" class="stop" disabled>Stop</button>
+</div>
+<div class="status"><span id="dot" class="dot"></span><span id="status">Ready. Connect your earbuds first.</span></div>
+<div id="error" class="error" role="status"></div>
+</section>
+
+<section class="panel">
+<label>What was heard</label>
+<div id="heard" class="phrase">Your spoken sentence will appear here…</div>
+</section>
+<section class="panel">
+<label>Translation</label>
+<div id="translated" class="translation">La traduzione apparirà qui…</div>
+<div class="actions">
+<button id="replay" disabled>🔊 Replay translation</button>
+<button id="clear">Clear</button>
+</div>
+</section>
+<section class="panel">
+<label>Important prototype notes</label>
+<p class="note">This browser prototype requires the page to stay open and the screen to remain awake. iPhone Safari's speech recognition requires an internet connection and may stop between phrases. Automatic speaker-language detection is not reliably exposed by the browser API, so choose English or Italian above. Earbud playback follows the iPhone's selected audio route.</p>
+</section>
+<footer>Prototype · Speech recognition and translation use online services</footer>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognition = null, listening = false, busy = false, restartTimer = null;
+  let lastTranslation = "", lastTarget = "it-IT", lastSource = "";
+  const setStatus = (s, live=false) => { $("status").textContent=s; $("dot").className=live?"dot live":"dot"; };
+  const showError = s => $("error").textContent=s || "";
+  const sourceLang = () => $("source").value;
+  const targetLang = () => sourceLang().startsWith("en") ? "it-IT" : "en-US";
+
+  function makeRecognition(){
+    const r = new SpeechRecognition();
+    r.lang = sourceLang();
+    r.continuous = false;
+    r.interimResults = true;
+    r.maxAlternatives = 1;
+    r.onstart = () => setStatus("Listening… speak now", true);
+    r.onresult = async event => {
+      let interim = "", finalText = "";
+      for(let i=event.resultIndex;i<event.results.length;i++){
+        const text=event.results[i][0].transcript;
+        if(event.results[i].isFinal) finalText += text;
+        else interim += text;
+      }
+      if(interim) $("heard").textContent=interim;
+      if(finalText.trim()){
+        $("heard").textContent=finalText.trim();
+        await translateAndSpeak(finalText.trim());
+      }
+    };
+    r.onerror = event => {
+      if(event.error==="not-allowed" || event.error==="service-not-allowed"){
+        listening=false; updateButtons(); showError("Microphone/speech permission was denied. Allow microphone access for this website in iPhone Settings → Safari → Microphone.");
+      } else if(event.error!=="no-speech" && event.error!=="aborted"){
+        showError("Speech recognition: "+event.error+". Try again or check your connection.");
+      }
+    };
+    r.onend = () => {
+      if(listening && !busy){
+        clearTimeout(restartTimer);
+        restartTimer=setTimeout(startRecognition,450);
+      } else if(!listening) setStatus("Stopped");
+    };
+    return r;
+  }
+  function startRecognition(){
+    if(!listening || busy) return;
+    try { recognition=makeRecognition(); recognition.start(); }
+    catch(e){ if(listening){ clearTimeout(restartTimer); restartTimer=setTimeout(startRecognition,900); } }
+  }
+  function updateButtons(){ $("start").disabled=listening; $("stop").disabled=!listening; }
+
+  async function translateAndSpeak(text){
+    busy=true; setStatus("Translating…",true); showError("");
+    const target=targetLang();
+    const source=sourceLang().startsWith("en")?"en":"it";
+    try{
+      const url="https://api.mymemory.translated.net/get?q="+encodeURIComponent(text)+"&langpair="+source+"|"+(target.startsWith("it")?"it":"en");
+      const response=await fetch(url);
+      if(!response.ok) throw new Error("Translation service returned "+response.status);
+      const data=await response.json();
+      const result=data?.responseData?.translatedText;
+      if(!result) throw new Error("No translation was returned.");
+      lastTranslation=decodeEntities(result); lastTarget=target; lastSource=text;
+      $("translated").textContent=lastTranslation;
+      $("replay").disabled=false;
+      speak(lastTranslation,target);
+    }catch(e){
+      showError("Couldn't translate this sentence: "+e.message+". Check your internet connection and try again.");
+      setStatus("Translation failed");
+    }finally{
+      busy=false;
+      if(listening){ clearTimeout(restartTimer); restartTimer=setTimeout(startRecognition,900); }
+    }
+  }
+  function decodeEntities(s){
+    const t=document.createElement("textarea"); t.innerHTML=s; return t.value;
+  }
+  function speak(text,lang){
+    if(!("speechSynthesis" in window)){ showError("Text-to-speech is not available in this browser."); return; }
+    speechSynthesis.cancel();
+    const utterance=new SpeechSynthesisUtterance(text);
+    utterance.lang=lang; utterance.rate=0.96;
+    utterance.onstart=()=>setStatus("Playing translation in your audio output",true);
+    utterance.onend=()=>setStatus(listening?"Listening for the next sentence":"Translation ready",listening);
+    utterance.onerror=()=>setStatus("Translation ready");
+    speechSynthesis.speak(utterance);
+  }
+  $("start").addEventListener("click",()=>{
+    showError("");
+    if(!SpeechRecognition){ showError("Speech recognition isn't available in this browser. Open this app in Safari on a supported iPhone version."); return; }
+    listening=true; updateButtons(); startRecognition();
+  });
+  $("stop").addEventListener("click",()=>{
+    listening=false; clearTimeout(restartTimer);
+    if(recognition){try{recognition.stop()}catch(e){}}
+    if("speechSynthesis" in window) speechSynthesis.cancel();
+    updateButtons(); setStatus("Stopped");
+  });
+  $("source").addEventListener("change",()=>{
+    if(listening){ listening=false; if(recognition){try{recognition.stop()}catch(e){}}; listening=true; startRecognition(); }
+    $("translated").textContent="Translation will appear here…";
+    $("heard").textContent="Your spoken sentence will appear here…";
+  });
+  $("replay").addEventListener("click",()=>{if(lastTranslation)speak(lastTranslation,lastTarget)});
+  $("clear").addEventListener("click",()=>{
+    $("heard").textContent="Your spoken sentence will appear here…";
+    $("translated").textContent="La traduzione apparirà qui…";
+    $("replay").disabled=true; lastTranslation="";
+  });
+  if(!SpeechRecognition) showError("This browser does not expose SpeechRecognition. Use Safari on iPhone.");
+})();
+</script>
+</body>
+</html>
