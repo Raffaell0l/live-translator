@@ -44,6 +44,7 @@ footer{text-align:center;color:#7f8da2;font-size:11px;margin-top:22px}
   <button id="stop" class="stop" disabled>Stop</button>
 </div>
 <div class="status"><span id="dot" class="dot"></span><span id="status">Ready. Connect your earbuds first.</span></div>
+<p class="note">Experimental AirPods control: press the stem once to play/pause. This depends on iOS forwarding media-button events to Safari and is not guaranteed.</p>
 <div id="error" class="error" role="status"></div>
 </section>
 
@@ -71,7 +72,11 @@ footer{text-align:center;color:#7f8da2;font-size:11px;margin-top:22px}
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   let recognition = null, listening = false, busy = false, restartTimer = null;
   let lastTranslation = "", lastTarget = "it-IT", lastSource = "";
-  const setStatus = (s, live=false) => { $("status").textContent=s; $("dot").className=live?"dot live":"dot"; };
+  const setStatus = (s, live=false) => {
+    $("status").textContent=s;
+    $("dot").className=live?"dot live":"dot";
+    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = listening ? "playing" : "paused";
+  };
   const showError = s => $("error").textContent=s || "";
   const sourceLang = () => $("source").value;
   const targetLang = () => sourceLang().startsWith("en") ? "it-IT" : "en-US";
@@ -116,7 +121,49 @@ footer{text-align:center;color:#7f8da2;font-size:11px;margin-top:22px}
     try { recognition=makeRecognition(); recognition.start(); }
     catch(e){ if(listening){ clearTimeout(restartTimer); restartTimer=setTimeout(startRecognition,900); } }
   }
-  function updateButtons(){ $("start").disabled=listening; $("stop").disabled=!listening; }
+  function updateButtons(){
+    $("start").disabled=listening;
+    $("stop").disabled=!listening;
+    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = listening ? "playing" : "paused";
+  }
+
+  function startListening(){
+    showError("");
+    if(!SpeechRecognition){
+      showError("Speech recognition isn't available in this browser. Open this app in Safari on a supported iPhone version.");
+      return;
+    }
+    if(listening) return;
+    listening=true;
+    updateButtons();
+    setStatus("Starting listening…", true);
+    startRecognition();
+  }
+
+  function stopListening(){
+    listening=false;
+    clearTimeout(restartTimer);
+    if(recognition){try{recognition.stop()}catch(e){}}
+    if("speechSynthesis" in window) speechSynthesis.cancel();
+    updateButtons();
+    setStatus("Stopped");
+  }
+
+  // Register supported headset media controls with Safari/iOS.
+  // iOS may still choose not to forward AirPods events to a PWA.
+  if ("mediaSession" in navigator) {
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: "Live Translator",
+        artist: "English ↔ Italian",
+        album: "Speech translation"
+      });
+      navigator.mediaSession.setActionHandler("play", startListening);
+      navigator.mediaSession.setActionHandler("pause", stopListening);
+    } catch (e) {
+      // Some Safari versions expose only part of the Media Session API.
+    }
+  }
 
   async function translateAndSpeak(text){
     busy=true; setStatus("Translating…",true); showError("");
@@ -154,17 +201,8 @@ footer{text-align:center;color:#7f8da2;font-size:11px;margin-top:22px}
     utterance.onerror=()=>setStatus("Translation ready");
     speechSynthesis.speak(utterance);
   }
-  $("start").addEventListener("click",()=>{
-    showError("");
-    if(!SpeechRecognition){ showError("Speech recognition isn't available in this browser. Open this app in Safari on a supported iPhone version."); return; }
-    listening=true; updateButtons(); startRecognition();
-  });
-  $("stop").addEventListener("click",()=>{
-    listening=false; clearTimeout(restartTimer);
-    if(recognition){try{recognition.stop()}catch(e){}}
-    if("speechSynthesis" in window) speechSynthesis.cancel();
-    updateButtons(); setStatus("Stopped");
-  });
+  $("start").addEventListener("click", startListening);
+  $("stop").addEventListener("click", stopListening);
   $("source").addEventListener("change",()=>{
     if(listening){ listening=false; if(recognition){try{recognition.stop()}catch(e){}}; listening=true; startRecognition(); }
     $("translated").textContent="Translation will appear here…";
